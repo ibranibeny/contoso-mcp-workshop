@@ -1,0 +1,4 @@
+title: MCP with GitHub Copilot and Copilot Studio
+description: Learning hub for building MCP servers with GitHub Copilot for Microsoft Copilot Studio.
+exclude:
+  - README.md
