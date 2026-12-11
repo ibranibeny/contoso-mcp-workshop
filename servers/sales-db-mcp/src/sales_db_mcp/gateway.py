@@ -5,7 +5,6 @@ import logging
 import os
 
 import httpx
-
 from mcp.server.mcpserver.exceptions import ToolError
 
 log = logging.getLogger("sales_db_mcp.gateway")

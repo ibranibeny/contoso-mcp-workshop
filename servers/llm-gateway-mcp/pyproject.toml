@@ -27,5 +27,8 @@ packages = ["src/llm_gateway_mcp"]
 line-length = 120
 target-version = "py312"
 
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
