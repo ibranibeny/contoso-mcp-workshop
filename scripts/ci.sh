@@ -12,11 +12,11 @@ run() {  # run NAME COMMAND... : logs to out/NAME.log and never stops the script
   local name="$1"; shift
   echo "::group::$name"
   local start=$SECONDS
-  if "$@" > "out/$name.log" 2>&1; then
-    printf 'PASS  %-24s %4ss\n' "$name" "$((SECONDS - start))" | tee -a out/summary.txt
+  if ( cd "$ROOT" && "$@" ) > "$ROOT/out/$name.log" 2>&1; then
+    printf 'PASS  %-24s %4ss\n' "$name" "$((SECONDS - start))" | tee -a "$ROOT/out/summary.txt"
   else
-    printf 'FAIL  %-24s %4ss\n' "$name" "$((SECONDS - start))" | tee -a out/summary.txt
-    tail -n 80 "out/$name.log"
+    printf 'FAIL  %-24s %4ss\n' "$name" "$((SECONDS - start))" | tee -a "$ROOT/out/summary.txt"
+    tail -n 80 "$ROOT/out/$name.log"
     FAILED=$((FAILED + 1))
   fi
   echo "::endgroup::"
@@ -30,12 +30,15 @@ db_load() {
   psql -d salesdb -tAc "SELECT 'orders: ' || count(*) FROM sales.orders"
 }
 server_a() {
-  cd "$ROOT/servers/llm-gateway-mcp" && uv sync && uv run ruff check && uv run pytest -q -rs
+  cd "$ROOT/servers/llm-gateway-mcp" && uv sync || return 1
+  local lint=0; uv run ruff check || lint=1
+  uv run pytest -q -rs && return "$lint"
 }
 server_b() {
-  cd "$ROOT/servers/sales-db-mcp" && uv sync && uv run ruff check \
-    && PG_TESTS=1 PG_CONNINFO="host=localhost port=5432 dbname=salesdb user=mcp_reader sslmode=disable" \
-       PG_PASSWORD="$PG_READER_PASSWORD" uv run pytest -q -rs
+  cd "$ROOT/servers/sales-db-mcp" && uv sync || return 1
+  local lint=0; uv run ruff check || lint=1
+  PG_TESTS=1 PG_CONNINFO="host=localhost port=5432 dbname=salesdb user=mcp_reader sslmode=disable" \
+    PG_PASSWORD="$PG_READER_PASSWORD" uv run pytest -q -rs && return "$lint"
 }
 expected() {
   [ -f servers/sales-db-mcp/src/sales_db_mcp/sqlguard.py ] || { echo "SKIP: starter branch"; return 0; }
@@ -68,5 +71,5 @@ run golden-expected expected
 run container-images images
 
 echo
-cat out/summary.txt
+cat "$ROOT/out/summary.txt"
 exit "$FAILED"
