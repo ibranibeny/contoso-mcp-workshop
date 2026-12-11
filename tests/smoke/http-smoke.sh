@@ -89,6 +89,8 @@ fi
 
 if [ "$have_b" = 1 ]; then
   echo "== sales-db-mcp"
+  export PG_CONNINFO="${PG_CONNINFO:-host=localhost port=5432 dbname=salesdb user=mcp_reader sslmode=disable}"
+  export PG_PASSWORD="${PG_PASSWORD:-${PG_READER_PASSWORD:-}}"
   uv sync -q --project servers/sales-db-mcp
   (cd servers/sales-db-mcp && exec .venv/bin/uvicorn sales_db_mcp.server:app --port 8001 --log-level warning) &
   B="http://127.0.0.1:8001"
