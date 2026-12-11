@@ -29,16 +29,23 @@ db_load() {
   psql -d salesdb -tAc "SELECT 'sales rows: ' || count(*) FROM sales.sales"
   psql -d salesdb -tAc "SELECT 'orders: ' || count(*) FROM sales.orders"
 }
+pytest_ok() {  # pytest exit 5 = no tests collected: the starter branch before Lab 3 / Lab 6 skips every module
+  local rc=0; "$@" || rc=$?
+  if [ "$rc" -eq 5 ]; then echo "No tests collected yet (starter branch): OK"; rc=0; fi
+  return "$rc"
+}
 server_a() {
   cd "$ROOT/servers/llm-gateway-mcp" && uv sync || return 1
   local lint=0; uv run ruff check || lint=1
-  uv run pytest -q -rs && return "$lint"
+  pytest_ok uv run pytest -q -rs || return 1
+  return "$lint"
 }
 server_b() {
   cd "$ROOT/servers/sales-db-mcp" && uv sync || return 1
   local lint=0; uv run ruff check || lint=1
   PG_TESTS=1 PG_CONNINFO="host=localhost port=5432 dbname=salesdb user=mcp_reader sslmode=disable" \
-    PG_PASSWORD="$PG_READER_PASSWORD" uv run pytest -q -rs && return "$lint"
+    PG_PASSWORD="$PG_READER_PASSWORD" pytest_ok uv run pytest -q -rs || return 1
+  return "$lint"
 }
 expected() {
   [ -f servers/sales-db-mcp/src/sales_db_mcp/sqlguard.py ] || { echo "SKIP: starter branch"; return 0; }
