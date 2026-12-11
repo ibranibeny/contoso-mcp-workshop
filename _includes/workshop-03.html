@@ -1,0 +1,508 @@
+{% raw %}Latency p50/max:   <span class="tk-n">3</span>.4s / <span class="tk-n">5</span>.0s</code></pre></div><p class=sn>A result matches when the rows are the same as the reference query's (column names are ignored). When a question fails, read the printed SQL. Improve <code>catalog.yaml</code> (column notes, worked examples) before you touch the guard or the role.</p></li></ol><label class="cp"><input type="checkbox" data-cp="lab8-1"><span><span class="cp-l">Checkpoint</span> You have a result-match score and a refusal score.</span></label><h3 id="s-lab8-2"><span class="hn">Task 8.2</span>Read the logs</h3><ol class="steps"><li><div class="code"><div class="code-h"><span class="code-f">Terminal · repository root</span><span class="code-l">bash</span><button type="button" class="copy" data-copy="cb46" aria-label="Copy code">Copy</button></div><pre id="cb46"><code>LAW_ID=$(<span class="tk-k">az</span> containerapp env show -n <span class="tk-s">&quot;$ENV_NAME&quot;</span> -g <span class="tk-s">&quot;$RG&quot;</span> \
+  --query properties.appLogsConfiguration.logAnalyticsConfiguration.customerId -o tsv)
+<span class="tk-k">az</span> monitor log-analytics query --workspace <span class="tk-s">&quot;$LAW_ID&quot;</span> -o table --analytics-query &quot;
+ContainerAppConsoleLogs_CL
+| where ContainerAppName_s in (<span class="tk-s">&#x27;ca-llm-mcp&#x27;</span>, <span class="tk-s">&#x27;ca-sales-db-mcp&#x27;</span>) and Log_s has <span class="tk-s">&#x27;ask_&#x27;</span>
+| project TimeGenerated, ContainerAppName_s, Log_s
+| order by TimeGenerated desc
+| take <span class="tk-n">20</span>&quot;</code></pre></div><p class=sn>New records take several minutes to become queryable, and the CLI offers to install its log-analytics extension the first time. You see aliases, served models, token counts, row counts and latencies, never prompts, answers or query results: that's a rule in the contract. <sup class="refs">[<a class="ref" href="#src-101" title="Monitor logs in Azure Container Apps with Log Analytics">101</a>, <a class="ref" href="#src-102" title="az monitor log-analytics (CLI reference)">102</a>]</sup></p></li></ol><label class="cp"><input type="checkbox" data-cp="lab8-2"><span><span class="cp-l">Checkpoint</span> You found <code>ask_model</code> and <code>ask_sales_data</code> lines.</span></label><h3 id="s-lab8-3"><span class="hn">Task 8.3</span>Rotate the API key without downtime</h3><p>Both keys in <code>mcp-api-keys</code> are valid, so rotation is a relay: move the client to the second key, then replace the first.</p><ol class="steps"><li><p>Print the second key:</p><div class="code"><div class="code-h"><span class="code-f">Terminal · repository root</span><span class="code-l">bash</span><button type="button" class="copy" data-copy="cb47" aria-label="Copy code">Copy</button></div><pre id="cb47"><code>KEY2=$(<span class="tk-k">az</span> keyvault secret show --vault-name <span class="tk-s">&quot;$KV&quot;</span> -n mcp-api-keys --query value -o tsv | cut -d, -f2)
+echo <span class="tk-s">&quot;$KEY2&quot;</span></code></pre></div><p>In Copilot Studio, give both MCP tools a new connection that uses this key, then test the agent. <span class="chip c-poc">Verify in PoC</span> The connection screens vary; what matters is that the agent now sends <code>KEY2</code>.</p></li><li><p>Retire the first key by storing the second key and a new third key:</p><div class="code"><div class="code-h"><span class="code-f">Terminal · repository root</span><span class="code-l">bash</span><button type="button" class="copy" data-copy="cb48" aria-label="Copy code">Copy</button></div><pre id="cb48"><code>KEY3=$(python3 -c <span class="tk-s">&#x27;import secrets; print(secrets.token_urlsafe(32))&#x27;</span>)
+<span class="tk-k">az</span> keyvault secret set --vault-name <span class="tk-s">&quot;$KV&quot;</span> -n mcp-api-keys --value <span class="tk-s">&quot;$KEY2,$KEY3&quot;</span> -o none</code></pre></div></li><li><p>Container Apps picks up the new secret version within 30 minutes and restarts the active revisions. Then the old key is rejected: <sup class="refs">[<a class="ref" href="#src-72" title="Container Apps: manage secrets (Key Vault references)">72</a>]</sup></p><div class="code"><div class="code-h"><span class="code-f">Terminal · repository root</span><span class="code-l">bash</span><button type="button" class="copy" data-copy="cb49" aria-label="Copy code">Copy</button></div><pre id="cb49"><code><span class="tk-k">curl</span> -s -o /dev/null -w <span class="tk-s">&#x27;%{http_code}\n&#x27;</span> -X POST <span class="tk-s">&quot;https://$FQDN_A/mcp&quot;</span> -H <span class="tk-s">&quot;x-api-key: $KEY1&quot;</span>
+<span class="tk-k">curl</span> -s -o /dev/null -w <span class="tk-s">&#x27;%{http_code}\n&#x27;</span> -X POST <span class="tk-s">&quot;https://$FQDN_A/mcp&quot;</span> -H <span class="tk-s">&quot;x-api-key: $KEY2&quot;</span></code></pre></div><div class="code out"><div class="code-h"><span class="code-f">Expected after the refresh</span><button type="button" class="copy" data-copy="ob18" aria-label="Copy output">Copy</button></div><pre id="ob18"><code><span class="tk-n">401</span>
+4xx other than <span class="tk-n">401</span> (the key is accepted; the empty body isn&#x27;t a valid MCP request)</code></pre></div></li></ol><label class="cp"><input type="checkbox" data-cp="lab8-3"><span><span class="cp-l">Checkpoint</span> The old key gets 401, the agent keeps working with the new one.</span></label><h3 id="s-lab8-4"><span class="hn">Task 8.4</span>Optional: restrict ingress</h3><ol class="steps"><li><p>Container Apps can allow only listed IPv4 ranges. Copilot Studio reaches MCP servers through Power Platform connectors, whose outbound IP ranges are published per region. Rules take IPv4 CIDR ranges (service tags aren't mentioned), and allow and deny rules can't be mixed: once an allow rule exists, your codespace and the Inspector are blocked too. <span class="chip c-poc">Verify in PoC</span> <sup class="refs">[<a class="ref" href="#src-103" title="Container Apps: ingress IP restrictions">103</a>, <a class="ref" href="#src-104" title="az containerapp ingress access-restriction (CLI reference)">104</a>, <a class="ref" href="#src-105" title="Connectors: outbound IP addresses">105</a>]</sup></p><div class="code"><div class="code-h"><span class="code-f">Terminal · repository root</span><span class="code-l">bash</span><button type="button" class="copy" data-copy="cb50" aria-label="Copy code">Copy</button></div><pre id="cb50"><code><span class="tk-k">az</span> containerapp ingress access-restriction set -n ca-llm-mcp -g <span class="tk-s">&quot;$RG&quot;</span> \
+  --rule-name allow-connectors-<span class="tk-n">1</span> --ip-address &lt;CIDR from the connectors list&gt; --action Allow \
+  --description <span class="tk-s">&quot;Power Platform connectors&quot;</span></code></pre></div></li></ol><h4 class="sub">Check your knowledge</h4><details class="kc"><summary><span class="kc-n">Q1</span>A golden question fails because the model filtered on the wrong city spelling. What do you change?</summary><div class="kc-a"><p>The catalog: add the valid values to the column note or add a worked example. The guard and the role stay as they are.</p></div></details><details class="kc"><summary><span class="kc-n">Q2</span>Why does the server accept two keys?</summary><div class="kc-a"><p>So a client can move to the next key before the old one is retired: no window where the only valid key is unknown to the client.</p></div></details></section><section id="lab9" class="sec lab" aria-labelledby="lab9-h" data-lab="9"><h2 id="lab9-h"><span class="hn">Lab 9</span>Clean up</h2><dl class="labmeta"><div><dt>Duration</dt><dd>10 min</dd></div><div><dt>You need</dt><dd>—</dd></div><div><dt>Branch</dt><dd>—</dd></div><div><dt>Outcome</dt><dd>No resources left behind</dd></div></dl><p class="lead">Delete what you created so nothing keeps running or costing money.</p><h3 id="s-lab9-1"><span class="hn">Task 9.1</span>Delete your Azure resources</h3><ol class="steps"><li><div class="code"><div class="code-h"><span class="code-f">Terminal · repository root</span><span class="code-l">bash</span><button type="button" class="copy" data-copy="cb51" aria-label="Copy code">Copy</button></div><pre id="cb51"><code><span class="tk-k">az</span> group delete -n <span class="tk-s">&quot;$RG&quot;</span> --yes --no-wait</code></pre></div><p class=sn>This removes the apps, the environment, the VM, the NAT gateway, the registry, Key Vault and the managed identity. Key Vault keeps deleted vaults for a retention period, so the name stays reserved for a while.</p></li></ol><label class="cp"><input type="checkbox" data-cp="lab9-1"><span><span class="cp-l">Checkpoint</span> The resource group deletion is running.</span></label><h3 id="s-lab9-2"><span class="hn">Task 9.2</span>Clean up Copilot Studio and GitHub</h3><ol class="steps"><li><p>In Copilot Studio, delete the <code>Contoso Model Desk</code> agent from the <span class=ui>Agents</span> page and remove its connections. <sup class="refs">[<a class="ref" href="#src-76" title="Copilot Studio: create and delete agents">76</a>]</sup> Stop or delete your codespace. Keep your repository if you want a record of the labs.</p></li></ol><label class="cp"><input type="checkbox" data-cp="lab9-2"><span><span class="cp-l">Checkpoint</span> The agent and the codespace are gone.</span></label><aside class="callout k-facil"><p class="co-l">Facilitator</p><p class="co-t">Facilitator notes</p><p>Remove the gateway role assignments of deleted identities: they remain as entries for an unknown principal.</p><div class="code"><div class="code-h"><span class="code-f">Facilitator</span><span class="code-l">bash</span><button type="button" class="copy" data-copy="cb52" aria-label="Copy code">Copy</button></div><pre id="cb52"><code><span class="tk-k">az</span> role assignment list --scope <span class="tk-s">&quot;$AIGW_ID/workspaces/default&quot;</span> -o table</code></pre></div></aside></section><section id="commands" class="sec" aria-labelledby="commands-h"><h2 id="commands-h"><span class="hn">Appendix A</span>Command reference</h2><h3 id="s-commands-1"><span class="hn">A.1</span>Restore your variables</h3>
+<p><code>infra/restore-state.sh</code> looks up every value the labs derive (identity IDs, the environment domain, the two FQDNs and the
+first API key) with read-only Azure CLI calls.</p>
+<div class="code"><div class="code-h"><span class="code-f">After opening a new terminal</span><span class="code-l">bash</span><button type="button" class="copy" data-copy="cb53" aria-label="Copy code">Copy</button></div><pre id="cb53"><code>source infra/variables.sh
+source infra/restore-state.sh</code></pre></div><div class="code out"><div class="code-h"><span class="code-f">Example output after Lab 4</span><button type="button" class="copy" data-copy="ob19" aria-label="Copy output">Copy</button></div><pre id="ob19"><code>UAMI_ID is set
+UAMI_CLIENT is set
+UAMI_PRINCIPAL is set
+ENV_DOMAIN is set
+FQDN_A is set
+FQDN_B is empty (not created yet)
+KEY1 is set</code></pre></div>
+<h3 id="s-commands-2"><span class="hn">A.2</span>Commands by lab</h3>
+<div class="tblf"><p class="tcap" id="tc12"><span class="tnum">Table A.1</span>Command reference</p><div class="tbl cmdref"><table aria-labelledby="tc12"><thead><tr><th scope="col">Lab</th><th scope="col">Purpose</th><th scope="col">Command</th></tr></thead><tbody><tr><td>0</td><td>Variables</td><td><code>source infra/variables.sh &amp;&amp; source infra/restore-state.sh</code></td></tr><tr><td>1</td><td>List tools of a remote server</td><td><code>npx -y @modelcontextprotocol/inspector@2.19.0 --cli &lt;url&gt;/mcp --transport http --method tools/list</code></td></tr><tr><td>3</td><td>Unit and contract tests</td><td><code>cd servers/&lt;server&gt; &amp;&amp; uv run ruff check &amp;&amp; uv run pytest -q</code></td></tr><tr><td>3</td><td>HTTP smoke test</td><td><code>bash tests/smoke/http-smoke.sh</code></td></tr><tr><td>3, 4</td><td>Call a tool with an API key</td><td><code>npx -y @modelcontextprotocol/inspector@2.19.0 --cli &lt;url&gt;/mcp --transport http --header "x-api-key: $KEY1" --method tools/call --tool-name ask_model --tool-arg task="…"</code></td></tr><tr><td>4</td><td>Build an image</td><td><code>az acr build -r "$ACR" -t &lt;name&gt;:&lt;tag&gt; servers/&lt;server&gt;</code></td></tr><tr><td>4</td><td>Environment domain</td><td><code>az containerapp env show -n "$ENV_NAME" -g "$RG" --query properties.defaultDomain -o tsv</code></td></tr><tr><td>4, 6</td><td>App FQDN</td><td><code>az containerapp show -n &lt;app&gt; -g "$RG" --query properties.configuration.ingress.fqdn -o tsv</code></td></tr><tr><td>4, 6</td><td>Recent logs</td><td><code>az containerapp logs show -n &lt;app&gt; -g "$RG" --tail 20</code></td></tr><tr><td>4</td><td>Change a setting</td><td><code>az containerapp update -n &lt;app&gt; -g "$RG" --set-env-vars NAME=value</code></td></tr><tr><td>6</td><td>Run Command result</td><td><code>az vm run-command show -g "$RG" --vm-name vm-pg01 --name setup-postgres --instance-view</code></td></tr><tr><td>8</td><td>Golden set</td><td><code>uv run python ../../tests/eval/run_eval.py --url "https://$FQDN_B/mcp" --key "$KEY1"</code></td></tr><tr><td>9</td><td>Delete everything</td><td><code>az group delete -n "$RG" --yes --no-wait</code></td></tr></tbody></table></div></div></section><section id="troubleshooting" class="sec" aria-labelledby="troubleshooting-h"><h2 id="troubleshooting-h"><span class="hn">Appendix B</span>Troubleshooting index</h2><p class=lead>The most common problems across the labs. Each lab has its own table with more detail.</p><div class="tblf"><p class="tcap" id="tc13"><span class="tnum">Table B.1</span>Troubleshooting index</p><div class="tbl "><table aria-labelledby="tc13"><thead><tr><th scope="col">Symptom</th><th scope="col">Labs</th><th scope="col">Fix</th></tr></thead><tbody><tr><td>401 from <code>/mcp</code></td><td>3–5, 8</td><td>Missing or wrong <code>x-api-key</code>; check the connection or the Inspector header.</td></tr><tr><td>421 <i>Invalid Host header</i></td><td>3, 4, 6</td><td>Put the exact host (and port locally) in <code>MCP_ALLOWED_HOSTS</code>.</td></tr><tr><td><i>The gateway refused this server's identity</i></td><td>4–6</td><td>Gateway role missing, still propagating, or a wrong <code>AZURE_CLIENT_ID</code>.</td></tr><tr><td><i>…token limit…</i> tool error</td><td>4–6</td><td>The alias's per-identity limit returned 429; wait or use the cost profile.</td></tr><tr><td>Forbidden on Key Vault</td><td>4, 6, 8</td><td>Role propagation can take up to 10 minutes.</td></tr><tr><td>Image pull fails</td><td>4, 6</td><td>AcrPull on the registry; ARM audience tokens enabled on the registry.</td></tr><tr><td><code>az acr build</code> paused</td><td>4, 6, 7</td><td>Free-credit subscription: build and push with Docker.</td></tr><tr><td>MCP tool missing in Copilot Studio</td><td>5–7</td><td><i>Allow all</i> is off and the tool wasn't enabled, or the agent wasn't published.</td></tr><tr><td>Run Command returns nothing</td><td>6</td><td>No outbound access from <code>snet-db</code>: attach the NAT gateway.</td></tr><tr><td><i>database connection isn't ready</i></td><td>6</td><td>NSG, <code>pg_hba.conf</code> subnet, password secret or <code>PG_CONNINFO</code>.</td></tr><tr><td>Inspector errors on Node</td><td>1, 3</td><td>Node 24.22.1 or later.</td></tr><tr><td>Copilot writes MCP SDK v1 code</td><td>3, 6, 7</td><td>Point it to <code>.github/copilot-instructions.md</code>: <code>from mcp.server import MCPServer</code>.</td></tr></tbody></table></div></div></section><section id="production" class="sec" aria-labelledby="production-h"><h2 id="production-h"><span class="hn">Appendix C</span>From workshop to production</h2><p class=lead>The workshop keeps the moving parts small. These are the changes to plan before a production rollout.</p><div class="tblf"><p class="tcap" id="tc14"><span class="tnum">Table C.1</span>Workshop choice and production recommendation</p><div class="tbl "><table aria-labelledby="tc14"><thead><tr><th scope="col">In the workshop</th><th scope="col">In production</th></tr></thead><tbody><tr><td>API key in a Copilot Studio connection</td><td>OAuth 2.0 with Microsoft Entra ID when results depend on the user; or API Management in front of the server for per-consumer keys, quotas and logging. <sup class="refs">[<a class="ref" href="#src-13" title="Copilot Studio: connect an existing MCP server">13</a>, <a class="ref" href="#src-106" title="API Management: expose and govern an existing MCP server">106</a>, <a class="ref" href="#src-107" title="API Management: secure access to MCP servers">107</a>]</sup></td></tr><tr><td>Public ingress protected by a key</td><td>IP restrictions to the connector ranges, or Power Platform virtual network support for private egress. <sup class="refs">[<a class="ref" href="#src-103" title="Container Apps: ingress IP restrictions">103</a>, <a class="ref" href="#src-105" title="Connectors: outbound IP addresses">105</a>, <a class="ref" href="#src-108" title="Power Platform: virtual network support overview">108</a>, <a class="ref" href="#src-109" title="Copilot Studio: network isolation with virtual networks">109</a>]</sup></td></tr><tr><td>Shared facilitator gateway</td><td>Your own Azure AI Gateway, one identity per app, token limits per alias and identity. <sup class="refs">[<a class="ref" href="#src-2" title="Azure AI Gateway concepts">2</a>]</sup></td></tr><tr><td>Commands typed in a terminal</td><td>Bicep or azd templates deployed by GitHub Actions with OpenID Connect, so no stored Azure secrets.</td></tr><tr><td>PostgreSQL on a VM</td><td>Azure Database for PostgreSQL flexible server with Microsoft Entra authentication, Private Link and high availability. <sup class="refs">[<a class="ref" href="#src-110" title="Azure Database for PostgreSQL: Microsoft Entra authentication">110</a>, <a class="ref" href="#src-111" title="Azure Database for PostgreSQL: Private Link">111</a>, <a class="ref" href="#src-112" title="Azure Database for PostgreSQL: high availability">112</a>]</sup></td></tr><tr><td>Ubuntu's self-signed certificate, <code>sslmode=require</code></td><td>A CA-issued certificate and <code>sslmode=verify-full</code>. <sup class="refs">[<a class="ref" href="#src-11" title="PostgreSQL: secure TCP/IP connections with SSL">11</a>]</sup></td></tr><tr><td>Seven golden questions</td><td>50–100 catalog examples, retrieval of the closest ones, and an evaluation in CI on every catalog change. <sup class="refs">[<a class="ref" href="#src-113" title="Microsoft text-to-SQL accelerator">113</a>]</sup></td></tr><tr><td>Console logs</td><td>Structured telemetry, gateway metrics and alerts on 401, 429 and tool errors; Prompt Shields for user input where needed. <sup class="refs">[<a class="ref" href="#src-114" title="Log storage and monitoring options in Azure Container Apps">114</a>, <a class="ref" href="#src-115" title="Prompt Shields (Azure AI Content Safety)">115</a>]</sup></td></tr></tbody></table></div></div></section><section id="facilitator" class="sec" aria-labelledby="facilitator-h"><h2 id="facilitator-h"><span class="hn">Appendix D</span>Facilitator guide</h2><p class=lead>Preparation, pacing and the usual failure points.</p><h3 id="s-facilitator-1"><span class="hn">D.1</span>Before the workshop</h3><ul class=""><li><b>T–7 days.</b> Gateway, aliases and token limits ready; data-plane service principal present; Qwen deployment answering; Copilot Studio environment and data policies checked; GitHub cloud agent and MCP policies enabled; Codespaces allowed.</li><li><b>T–3 days.</b> Send the prerequisites (Section 4), the unique prefixes and the template link.</li><li><b>T–1 day.</b> Run Labs 0–6 end to end with a test account (go/no-go). Keep that deployment as the fallback endpoint.</li></ul>
+<h3 id="s-facilitator-2"><span class="hn">D.2</span>During the workshop</h3><div class="tblf"><p class="tcap" id="tc15"><span class="tnum">Table D.1</span>Where groups usually get stuck</p><div class="tbl "><table aria-labelledby="tc15"><thead><tr><th scope="col">Lab</th><th scope="col">Watch for</th><th scope="col">Prevention</th></tr></thead><tbody><tr><td>0</td><td>Device code sign-in blocked</td><td>Check the tenant policy beforehand; offer local dev containers.</td></tr><tr><td>3</td><td>MCP SDK v1 code from Copilot</td><td>Show the instructions file before the lab; keep the reference file at hand.</td></tr><tr><td>4</td><td>Role propagation and the gateway role</td><td>Batch the gateway role assignments during the environment wait.</td></tr><tr><td>4</td><td>421 after deploy</td><td>The Host allowlist step in the deploy task; explain it with Figure 3.1.</td></tr><tr><td>5</td><td>Tools not visible</td><td><i>Allow all</i>, saving, publishing.</td></tr><tr><td>6</td><td>No outbound access from the VM</td><td>Attach the NAT gateway before Run Command.</td></tr></tbody></table></div></div>
+<h3 id="s-facilitator-3"><span class="hn">D.3</span>Using the animated figures</h3>
+<ul class=""><li>Select <b>Present</b> to show a figure full screen; use the arrow keys to step and Escape to leave.</li><li>Start each scenario with its build journey, then the normal request, then the failure journeys: rejected key, token limit, unsafe SQL.</li><li>Print or save this page as PDF for a handout: every journey prints as a numbered list.</li></ul>
+<h3 id="s-facilitator-4"><span class="hn">D.4</span>After the workshop</h3>
+<ul class=""><li>Remove participants' gateway role assignments and lower the token limits.</li><li>Collect the golden-set scores: they make a good discussion of where text-to-SQL needs better catalogs.</li></ul></section><section id="sources" class="sec" aria-labelledby="sources-h"><h2 id="sources-h"><span class="hn">Appendix E</span>References</h2><p>Sources checked between 10 and 11 December 2026. Microsoft Learn pages show their last update; CLI reference pages don't. Preview features and model availability change: re-check before you run the workshop.</p><ol class="sources"><li id="src-1"><a href="https://learn.microsoft.com/azure/foundry/openai/concepts/model-router-models">Model router: supported models</a> <span class=src-n>(Microsoft Learn, 20 Nov 2026)</span></li><li id="src-2"><a href="https://learn.microsoft.com/azure/ai-gateway/concepts">Azure AI Gateway concepts</a> <span class=src-n>(Microsoft Learn)</span></li><li id="src-3"><a href="https://www.postgresql.org/docs/current/ddl-priv.html">PostgreSQL: privileges</a> <span class=src-n>(postgresql.org)</span></li><li id="src-4"><a href="https://securitylabs.datadoghq.com/articles/mcp-vulnerability-case-study-SQL-injection-in-the-postgresql-mcp-server/">SQL injection in the reference PostgreSQL MCP server</a> <span class=src-n>(Datadog Security Labs, 21 Aug 2025)</span></li><li id="src-5"><a href="https://github.com/ibranibeny/contoso-mcp-workshop/actions/runs/48800573240">CI run on the starter branch (all checks passed)</a> <span class=src-n>(GitHub Actions, 11 Dec 2026)</span></li><li id="src-6"><a href="https://github.com/ibranibeny/contoso-mcp-workshop/actions/runs/48800571860">CI run on the solution branch (all checks passed)</a> <span class=src-n>(GitHub Actions, 11 Dec 2026)</span></li><li id="src-7"><a href="https://learn.microsoft.com/azure/ai-gateway/overview">Azure AI Gateway overview</a> <span class=src-n>(Microsoft Learn)</span></li><li id="src-8"><a href="https://learn.microsoft.com/azure/foundry/openai/concepts/model-router">Model router concepts</a> <span class=src-n>(Microsoft Learn, 18 Nov 2026)</span></li><li id="src-9"><a href="https://learn.microsoft.com/azure/foundry/openai/how-to/model-router-configure">Configure model router (routing mode, model subset)</a> <span class=src-n>(Microsoft Learn)</span></li><li id="src-10"><a href="https://learn.microsoft.com/azure/container-apps/custom-virtual-networks">Container Apps: custom virtual networks</a> <span class=src-n>(Microsoft Learn)</span></li><li id="src-11"><a href="https://www.postgresql.org/docs/current/ssl-tcp.html">PostgreSQL: secure TCP/IP connections with SSL</a> <span class=src-n>(postgresql.org)</span></li><li id="src-12"><a href="https://www.postgresql.org/docs/current/auth-pg-hba-conf.html">PostgreSQL: the pg_hba.conf file</a> <span class=src-n>(postgresql.org)</span></li><li id="src-13"><a href="https://learn.microsoft.com/microsoft-copilot-studio/mcp-add-existing-server-to-agent">Copilot Studio: connect an existing MCP server</a> <span class=src-n>(Microsoft Learn, 18 Nov 2026)</span></li><li id="src-14"><a href="https://ai.gateway.azure.com/docs/security/authenticate-entra">AI Gateway docs: authenticate with Microsoft Entra ID (in-product documentation)</a> <span class=src-n>(Microsoft, not on Learn)</span></li><li id="src-15"><a href="https://modelcontextprotocol.io/specification/2026-07-28/changelog">MCP specification 2026-07-28: changelog</a> <span class=src-n>(modelcontextprotocol.io)</span></li><li id="src-16"><a href="https://py.sdk.modelcontextprotocol.io/run/legacy-clients/">Python SDK v2: legacy (2025-era) clients</a> <span class=src-n>(py.sdk.modelcontextprotocol.io)</span></li><li id="src-17"><a href="https://py.sdk.modelcontextprotocol.io/run/deploy/">Python SDK v2: deploying (transport security)</a> <span class=src-n>(py.sdk.modelcontextprotocol.io)</span></li><li id="src-18"><a href="https://github.com/modelcontextprotocol/python-sdk/blob/main/src/mcp/server/transport_security.py">MCP Python SDK source: transport_security.py</a> <span class=src-n>(GitHub)</span></li><li id="src-19"><a href="https://learn.microsoft.com/en-us/azure/virtual-network/ip-services/default-outbound-access">Default outbound access in Azure</a> <span class=src-n>(Microsoft Learn, updated 10 Sep 2026)</span></li><li id="src-20"><a href="https://learn.microsoft.com/azure/virtual-machines/linux/run-command">Run scripts in a Linux VM with Run Command</a> <span class=src-n>(Microsoft Learn)</span></li><li id="src-21"><a href="https://learn.microsoft.com/en-us/azure/virtual-machines/linux/run-command-managed">Run scripts in your Linux VM by using managed Run Commands</a> <span class=src-n>(Microsoft Learn, updated 10 Feb 2026)</span></li><li id="src-22"><a href="https://docs.github.com/en/copilot/get-started/plans">GitHub Copilot plans</a> <span class=src-n>(docs.github.com)</span></li><li id="src-23"><a href="https://docs.github.com/copilot/managing-copilot/managing-github-copilot-in-your-organization/adding-copilot-coding-agent-to-organization">Managing GitHub Copilot in the cloud for your organization</a> <span class=src-n>(GitHub Docs)</span></li><li id="src-24"><a href="https://learn.microsoft.com/en-us/azure/container-registry/container-registry-tasks-overview">Automate container builds with Azure Container Registry Tasks</a> <span class=src-n>(Microsoft Learn)</span></li><li id="src-25"><a href="https://learn.microsoft.com/en-us/microsoft-copilot-studio/fundamentals-get-started">Copilot Studio quickstart: create and deploy an agent with the standard harness</a> <span class=src-n>(Microsoft Learn)</span></li><li id="src-26"><a href="https://learn.microsoft.com/microsoft-copilot-studio/publication-add-bot-to-microsoft-teams">Copilot Studio: publish to Teams and Microsoft 365 Copilot</a> <span class=src-n>(Microsoft Learn, 19 Nov 2026)</span></li><li id="src-27"><a href="https://pypi.org/project/mcp/">mcp (Python SDK) on PyPI</a> <span class=src-n>(PyPI)</span></li><li id="src-28"><a href="https://github.com/devcontainers/images/tree/main/src/python">Dev Container image: Python</a> <span class=src-n>(GitHub)</span></li><li id="src-29"><a href="https://github.com/devcontainers/features/tree/main/src/node">Dev Container feature: Node.js (node:2)</a> <span class=src-n>(GitHub)</span></li><li id="src-30"><a href="https://github.com/modelcontextprotocol/inspector">MCP Inspector repository and README</a> <span class=src-n>(GitHub)</span></li><li id="src-31"><a href="https://github.com/devcontainers/features/tree/main/src">Dev Container features (official list)</a> <span class=src-n>(GitHub)</span></li><li id="src-32"><a href="https://docs.astral.sh/uv/getting-started/installation/">uv: installation</a> <span class=src-n>(Astral, updated 4 Dec 2026)</span></li><li id="src-33"><a href="https://learn.microsoft.com/en-us/azure/ai-gateway/quickstart-create-ai-gateway">Quickstart: create an AI Gateway</a> <span class=src-n>(Microsoft Learn)</span></li><li id="src-34"><a href="https://learn.microsoft.com/en-us/azure/ai-gateway/get-started-cli">AI Gateway: start with the Azure CLI extension</a> <span class=src-n>(Microsoft Learn, updated 28 Oct 2026)</span></li><li id="src-35"><a href="https://learn.microsoft.com/azure/ai-gateway/region-availability">Azure AI Gateway region availability</a> <span class=src-n>(Microsoft Learn, 18 Nov 2026)</span></li><li id="src-36"><a href="https://learn.microsoft.com/azure/foundry/openai/how-to/model-router-ai-gateway">Use model router with Azure AI Gateway</a> <span class=src-n>(Microsoft Learn)</span></li><li id="src-37"><a href="https://docs.github.com/enterprise-cloud%40latest/copilot/how-tos/administer-copilot/manage-for-organization/add-copilot-cloud-agent">Adding GitHub Copilot cloud agent to your organization (Enterprise Cloud)</a> <span class=src-n>(GitHub Docs)</span></li><li id="src-38"><a href="https://learn.microsoft.com/microsoft-copilot-studio/admin-data-loss-prevention">Copilot Studio: data loss prevention</a> <span class=src-n>(Microsoft Learn, 22 Oct 2026)</span></li><li id="src-39"><a href="https://github.com/ibranibeny/contoso-model-router-aca">Contoso model router lab (contoso-model-router-aca)</a> <span class=src-n>(GitHub, checked 10 Dec 2026)</span></li><li id="src-40"><a href="https://docs.github.com/en/repositories/creating-and-managing-repositories/creating-a-repository-from-a-template">Creating a repository from a template</a> <span class=src-n>(GitHub Docs)</span></li><li id="src-41"><a href="https://modelcontextprotocol.io/specification/2026-07-28/architecture">MCP specification 2026-07-28: architecture</a> <span class=src-n>(modelcontextprotocol.io)</span></li><li id="src-42"><a href="https://modelcontextprotocol.io/specification/2026-07-28/basic/transports">MCP specification 2026-07-28: transports</a> <span class=src-n>(modelcontextprotocol.io)</span></li><li id="src-43"><a href="https://modelcontextprotocol.io/specification/2026-07-28/server/tools">MCP specification 2026-07-28: tools</a> <span class=src-n>(modelcontextprotocol.io)</span></li><li id="src-44"><a href="https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle">MCP specification 2025-11-25: lifecycle</a> <span class=src-n>(modelcontextprotocol.io)</span></li><li id="src-45"><a href="https://learn.microsoft.com/training/support/mcp">Microsoft Learn MCP Server</a> <span class=src-n>(Microsoft Learn)</span></li><li id="src-46"><a href="https://learn.microsoft.com/en-us/training/support/mcp-developer-reference">Microsoft Learn MCP Server developer reference</a> <span class=src-n>(Microsoft Learn)</span></li><li id="src-47"><a href="https://modelcontextprotocol.io/docs/2026-07-28/tools/inspector/configuration">MCP Inspector: configuration and flags</a> <span class=src-n>(modelcontextprotocol.io)</span></li><li id="src-48"><a href="https://modelcontextprotocol.io/docs/2026-07-28/tools/inspector/web">MCP Inspector: web client</a> <span class=src-n>(modelcontextprotocol.io)</span></li><li id="src-49"><a href="https://github.com/modelcontextprotocol/inspector/blob/main/docs/environment-variables.md">MCP Inspector: environment variables</a> <span class=src-n>(GitHub)</span></li><li id="src-50"><a href="https://docs.github.com/en/copilot/how-tos/copilot-on-github/customize-copilot/add-custom-instructions/add-repository-instructions">Add repository custom instructions</a> <span class=src-n>(docs.github.com)</span></li><li id="src-51"><a href="https://docs.github.com/en/copilot/reference/custom-instructions-support">Custom instructions support by surface</a> <span class=src-n>(docs.github.com)</span></li><li id="src-52"><a href="https://docs.github.com/en/copilot/reference/custom-agents-configuration">Custom agents configuration reference</a> <span class=src-n>(docs.github.com)</span></li><li id="src-53"><a href="https://code.visualstudio.com/docs/agents/reference/custom-agent-file-reference">VS Code: custom agent file reference</a> <span class=src-n>(code.visualstudio.com)</span></li><li id="src-54"><a href="https://docs.github.com/en/copilot/how-tos/copilot-on-github/customize-copilot/customize-cloud-agent/add-skills">Add skills to the cloud agent</a> <span class=src-n>(docs.github.com)</span></li><li id="src-55"><a href="https://docs.github.com/en/copilot/reference/customization-cheat-sheet">Copilot customization cheat sheet</a> <span class=src-n>(docs.github.com)</span></li><li id="src-56"><a href="https://code.visualstudio.com/docs/agents/reference/mcp-configuration">VS Code: MCP configuration reference</a> <span class=src-n>(code.visualstudio.com)</span></li><li id="src-57"><a href="https://docs.github.com/en/copilot/how-tos/copilot-on-github/customize-copilot/customize-cloud-agent/customize-the-agent-environment">Customize the cloud agent environment (copilot-setup-steps.yml)</a> <span class=src-n>(docs.github.com)</span></li><li id="src-58"><a href="https://code.visualstudio.com/docs/agents/run/manage-mcp-servers">VS Code: manage MCP servers</a> <span class=src-n>(code.visualstudio.com)</span></li><li id="src-59"><a href="https://py.sdk.modelcontextprotocol.io/migration/">Python SDK v2: migration guide</a> <span class=src-n>(py.sdk.modelcontextprotocol.io)</span></li><li id="src-60"><a href="https://learn.microsoft.com/microsoft-copilot-studio/mcp-troubleshooting">Copilot Studio: MCP troubleshooting and known issues</a> <span class=src-n>(Microsoft Learn, 12 Nov 2026)</span></li><li id="src-61"><a href="https://py.sdk.modelcontextprotocol.io/run/asgi/">Python SDK v2: ASGI and mounting</a> <span class=src-n>(py.sdk.modelcontextprotocol.io)</span></li><li id="src-62"><a href="https://learn.microsoft.com/en-us/azure/container-apps/networking">Networking in an Azure Container Apps environment</a> <span class=src-n>(Microsoft Learn, updated 19 May 2026)</span></li><li id="src-63"><a href="https://learn.microsoft.com/en-us/cli/azure/keyvault?view=azure-cli-latest">az keyvault (CLI reference)</a> <span class=src-n>(Microsoft Learn)</span></li><li id="src-64"><a href="https://learn.microsoft.com/en-us/azure/key-vault/general/rbac-guide">Provide access to Key Vault keys, certificates and secrets with Azure RBAC</a> <span class=src-n>(Microsoft Learn, updated 17 Jul 2026)</span></li><li id="src-65"><a href="https://learn.microsoft.com/en-us/azure/role-based-access-control/troubleshooting">Troubleshoot Azure RBAC</a> <span class=src-n>(Microsoft Learn, updated 19 Oct 2026)</span></li><li id="src-66"><a href="https://learn.microsoft.com/en-us/azure/container-registry/container-registry-quickstart-task-cli">Quickstart: build and run a container image using ACR Tasks</a> <span class=src-n>(Microsoft Learn, updated 27 Feb 2026)</span></li><li id="src-67"><a href="https://learn.microsoft.com/en-us/azure/container-apps/managed-identity-image-pull">Azure Container Apps image pull with managed identity</a> <span class=src-n>(Microsoft Learn, updated 5 Feb 2025)</span></li><li id="src-68"><a href="https://learn.microsoft.com/en-us/cli/azure/containerapp?view=azure-cli-latest">az containerapp (CLI reference)</a> <span class=src-n>(Microsoft Learn)</span></li><li id="src-69"><a href="https://learn.microsoft.com/en-us/cli/azure/role/assignment?view=azure-cli-latest">az role assignment (CLI reference)</a> <span class=src-n>(Microsoft Learn)</span></li><li id="src-70"><a href="https://learn.microsoft.com/en-us/azure/container-apps/workload-profiles-manage-cli">Create a Container Apps environment with the Azure CLI (workload profiles)</a> <span class=src-n>(Microsoft Learn, updated 18 Jun 2026)</span></li><li id="src-71"><a href="https://learn.microsoft.com/en-us/cli/azure/containerapp/env?view=azure-cli-latest">az containerapp env (CLI reference)</a> <span class=src-n>(Microsoft Learn)</span></li><li id="src-72"><a href="https://learn.microsoft.com/azure/container-apps/manage-secrets">Container Apps: manage secrets (Key Vault references)</a> <span class=src-n>(Microsoft Learn)</span></li><li id="src-73"><a href="https://learn.microsoft.com/microsoft-copilot-studio/harnesses-overview">Copilot Studio: harnesses overview</a> <span class=src-n>(Microsoft Learn, 13 Nov 2026)</span></li><li id="src-74"><a href="https://learn.microsoft.com/microsoft-copilot-studio/agents-experience/tools-add-mcp-server">Copilot Studio (Copilot harness): add an MCP server</a> <span class=src-n>(Microsoft Learn, 19 Nov 2026)</span></li><li id="src-75"><a href="https://learn.microsoft.com/microsoft-copilot-studio/agents-experience/runtime-limits">Copilot Studio (Copilot harness): runtime limits</a> <span class=src-n>(Microsoft Learn, 27 Nov 2026)</span></li><li id="src-76"><a href="https://learn.microsoft.com/en-us/microsoft-copilot-studio/authoring-first-bot">Copilot Studio: create and delete agents</a> <span class=src-n>(Microsoft Learn)</span></li><li id="src-77"><a href="https://learn.microsoft.com/en-us/microsoft-copilot-studio/advanced-generative-actions">Copilot Studio: orchestrate agent behavior with generative AI</a> <span class=src-n>(Microsoft Learn, updated 9 Nov 2026)</span></li><li id="src-78"><a href="https://learn.microsoft.com/microsoft-copilot-studio/mcp-add-components-to-agent">Copilot Studio: add MCP tools and resources</a> <span class=src-n>(Microsoft Learn, 10 Nov 2026)</span></li><li id="src-79"><a href="https://learn.microsoft.com/en-us/microsoft-copilot-studio/authoring-test-bot">Copilot Studio: test your agent</a> <span class=src-n>(Microsoft Learn, updated 19 Nov 2026)</span></li><li id="src-80"><a href="https://learn.microsoft.com/en-us/microsoft-copilot-studio/configuration-end-user-authentication">Copilot Studio: configure user authentication</a> <span class=src-n>(Microsoft Learn, updated 21 Oct 2026)</span></li><li id="src-81"><a href="https://learn.microsoft.com/en-us/microsoft-copilot-studio/publication-fundamentals-publish-channels">Copilot Studio: publish and deploy your agent</a> <span class=src-n>(Microsoft Learn, updated 15 Oct 2026)</span></li><li id="src-82"><a href="https://learn.microsoft.com/microsoft-copilot-studio/advanced-connectors">Copilot Studio: connector authentication and credentials</a> <span class=src-n>(Microsoft Learn, 27 Aug 2026)</span></li><li id="src-83"><a href="https://www.postgresql.org/docs/current/predefined-roles.html">PostgreSQL: predefined roles</a> <span class=src-n>(postgresql.org)</span></li><li id="src-84"><a href="https://learn.microsoft.com/en-us/cli/azure/network/vnet/subnet?view=azure-cli-latest">az network vnet subnet (CLI reference)</a> <span class=src-n>(Microsoft Learn)</span></li><li id="src-85"><a href="https://learn.microsoft.com/en-us/azure/nat-gateway/quickstart-create-nat-gateway">Quickstart: create a NAT gateway</a> <span class=src-n>(Microsoft Learn, updated 30 Apr 2026)</span></li><li id="src-86"><a href="https://learn.microsoft.com/en-us/azure/virtual-network/network-security-groups-overview">Azure network security groups overview</a> <span class=src-n>(Microsoft Learn, updated 15 Jul 2025)</span></li><li id="src-87"><a href="https://learn.microsoft.com/en-us/cli/azure/network/nsg/rule?view=azure-cli-latest">az network nsg rule (CLI reference)</a> <span class=src-n>(Microsoft Learn)</span></li><li id="src-88"><a href="https://learn.microsoft.com/en-us/cli/azure/vm?view=azure-cli-latest">az vm (CLI reference)</a> <span class=src-n>(Microsoft Learn)</span></li><li id="src-89"><a href="https://learn.microsoft.com/en-us/azure/virtual-machines/linux/cli-ps-findimage">Find Azure Marketplace image information using the Azure CLI</a> <span class=src-n>(Microsoft Learn, updated 24 Jun 2026)</span></li><li id="src-90"><a href="https://learn.microsoft.com/en-us/cli/azure/vm/run-command?view=azure-cli-latest">az vm run-command (CLI reference)</a> <span class=src-n>(Microsoft Learn)</span></li><li id="src-91"><a href="https://packages.ubuntu.com/noble/postgresql">Ubuntu package postgresql in noble (24.04)</a> <span class=src-n>(Ubuntu)</span></li><li id="src-92"><a href="https://ubuntu.com/server/docs/how-to/databases/install-postgresql/">Install and configure PostgreSQL (Ubuntu Server documentation)</a> <span class=src-n>(Ubuntu)</span></li><li id="src-93"><a href="https://learn.microsoft.com/en-us/azure/bastion/bastion-sku-comparison">Choose the right Azure Bastion SKU</a> <span class=src-n>(Microsoft Learn, updated 17 Mar 2026)</span></li><li id="src-94"><a href="https://learn.microsoft.com/en-us/cli/azure/network/bastion?view=azure-cli-latest">az network bastion (CLI reference)</a> <span class=src-n>(Microsoft Learn)</span></li><li id="src-95"><a href="https://docs.github.com/copilot/how-tos/copilot-on-github/customize-copilot/customize-cloud-agent/extend-cloud-agent-with-mcp">Configure MCP servers for your repository</a> <span class=src-n>(GitHub Docs)</span></li><li id="src-96"><a href="https://docs.github.com/en/copilot/how-tos/copilot-on-github/customize-copilot/configure-mcp-servers">Extend Copilot cloud agent with MCP servers</a> <span class=src-n>(docs.github.com)</span></li><li id="src-97"><a href="https://docs.github.com/en/enterprise-cloud@latest/copilot/how-tos/copilot-on-github/customize-copilot/customize-cloud-agent/configure-secrets-and-variables">Configure secrets and variables for Copilot cloud agent</a> <span class=src-n>(GitHub Docs)</span></li><li id="src-98"><a href="https://docs.github.com/en/copilot/how-tos/copilot-on-github/use-copilot-agents/kick-off-a-task">Kick off a task with Copilot cloud agent</a> <span class=src-n>(docs.github.com)</span></li><li id="src-99"><a href="https://cli.github.com/manual/gh_issue_edit">gh issue edit (GitHub CLI manual)</a> <span class=src-n>(GitHub CLI)</span></li><li id="src-100"><a href="https://docs.github.com/copilot/how-tos/use-copilot-agents/coding-agent/track-copilot-sessions">Managing agent sessions</a> <span class=src-n>(GitHub Docs)</span></li><li id="src-101"><a href="https://learn.microsoft.com/en-us/azure/container-apps/log-monitoring">Monitor logs in Azure Container Apps with Log Analytics</a> <span class=src-n>(Microsoft Learn, updated 4 Jun 2026)</span></li><li id="src-102"><a href="https://learn.microsoft.com/en-us/cli/azure/monitor/log-analytics?view=azure-cli-latest">az monitor log-analytics (CLI reference)</a> <span class=src-n>(Microsoft Learn)</span></li><li id="src-103"><a href="https://learn.microsoft.com/azure/container-apps/ip-restrictions">Container Apps: ingress IP restrictions</a> <span class=src-n>(Microsoft Learn)</span></li><li id="src-104"><a href="https://learn.microsoft.com/en-us/cli/azure/containerapp/ingress/access-restriction?view=azure-cli-latest">az containerapp ingress access-restriction (CLI reference)</a> <span class=src-n>(Microsoft Learn)</span></li><li id="src-105"><a href="https://learn.microsoft.com/connectors/common/outbound-ip-addresses">Connectors: outbound IP addresses</a> <span class=src-n>(Microsoft Learn)</span></li><li id="src-106"><a href="https://learn.microsoft.com/azure/api-management/expose-existing-mcp-server">API Management: expose and govern an existing MCP server</a> <span class=src-n>(Microsoft Learn)</span></li><li id="src-107"><a href="https://learn.microsoft.com/azure/api-management/secure-mcp-servers">API Management: secure access to MCP servers</a> <span class=src-n>(Microsoft Learn)</span></li><li id="src-108"><a href="https://learn.microsoft.com/power-platform/admin/vnet-support-overview">Power Platform: virtual network support overview</a> <span class=src-n>(Microsoft Learn, 17 Nov 2026)</span></li><li id="src-109"><a href="https://learn.microsoft.com/microsoft-copilot-studio/admin-network-isolation-vnet">Copilot Studio: network isolation with virtual networks</a> <span class=src-n>(Microsoft Learn)</span></li><li id="src-110"><a href="https://learn.microsoft.com/azure/postgresql/security/security-entra-concepts">Azure Database for PostgreSQL: Microsoft Entra authentication</a> <span class=src-n>(Microsoft Learn)</span></li><li id="src-111"><a href="https://learn.microsoft.com/azure/postgresql/network/concepts-networking-private-link">Azure Database for PostgreSQL: Private Link</a> <span class=src-n>(Microsoft Learn)</span></li><li id="src-112"><a href="https://learn.microsoft.com/azure/postgresql/high-availability/concepts-high-availability">Azure Database for PostgreSQL: high availability</a> <span class=src-n>(Microsoft Learn)</span></li><li id="src-113"><a href="https://github.com/microsoft/dstoolkit-text2sql-and-imageprocessing/blob/main/text_2_sql/README.md">Microsoft text-to-SQL accelerator</a> <span class=src-n>(GitHub)</span></li><li id="src-114"><a href="https://learn.microsoft.com/en-us/azure/container-apps/log-options">Log storage and monitoring options in Azure Container Apps</a> <span class=src-n>(Microsoft Learn, updated 21 Aug 2026)</span></li><li id="src-115"><a href="https://learn.microsoft.com/azure/ai-services/content-safety/concepts/jailbreak-detection">Prompt Shields (Azure AI Content Safety)</a> <span class=src-n>(Microsoft Learn)</span></li></ol></section>
+</main>
+</div>
+<footer><div class="foot">
+<span>Build MCP Servers with GitHub Copilot for Microsoft Copilot Studio · Hands-on workshop · Version 1.0 · 11 December 2026. Prepared by Beny Ibrani, Microsoft Indonesia. Commands and click paths follow
+official documentation available on 11 December 2026; preview features, limits and model availability can change. Contoso and all resource names
+are fictitious. Architecture diagrams use the Microsoft Azure Public Service Icons (V23).</span>
+<a href="#top">Back to top</a>
+</div></footer>
+<script>
+(function(){
+  var root = document.documentElement;
+  root.classList.remove('no-js');
+  function store(k, v){ try { if (v === undefined) return window.localStorage.getItem(k); window.localStorage.setItem(k, v); } catch (e) { return null; } return null; }
+  var pbtn = document.getElementById('print-btn');
+  if (pbtn) pbtn.addEventListener('click', function(){ window.print(); });
+
+  document.querySelectorAll('figure.stepper').forEach(function(fig){
+    var n = parseInt(fig.getAttribute('data-n'), 10), cur = 1, all = false;
+    var svg = fig.querySelector('svg.dg');
+    var items = fig.querySelectorAll('.st-list li');
+    var dots = fig.querySelectorAll('.dot');
+    var allBtn = fig.querySelector('.st-all');
+    var pos = fig.querySelector('.st-pos');
+    function render(){
+      fig.classList.toggle('stepping', !all);
+      svg.querySelectorAll('[data-s]').forEach(function(el){
+        var s = el.getAttribute('data-s').split(',').map(Number);
+        el.classList.toggle('on', !all && s.indexOf(cur) >= 0);
+      });
+      items.forEach(function(li, i){ li.classList.toggle('cur', all || i + 1 === cur); });
+      dots.forEach(function(d, i){
+        var on = !all && i + 1 === cur;
+        d.classList.toggle('cur', on);
+        if (on) d.setAttribute('aria-current', 'step'); else d.removeAttribute('aria-current');
+      });
+      allBtn.setAttribute('aria-pressed', all ? 'true' : 'false');
+      allBtn.textContent = all ? 'Step through' : 'Show all steps';
+      if (pos) pos.textContent = all ? 'All ' + n + ' steps' : 'Step ' + cur + ' of ' + n;
+    }
+    function go(k){ all = false; cur = ((k - 1 + n) % n) + 1; render(); }
+    fig.querySelector('.st-prev').addEventListener('click', function(){ go(cur - 1); });
+    fig.querySelector('.st-next').addEventListener('click', function(){ go(cur + 1); });
+    dots.forEach(function(d){ d.addEventListener('click', function(){ go(parseInt(d.getAttribute('data-go'), 10)); }); });
+    allBtn.addEventListener('click', function(){ all = !all; render(); });
+    fig.addEventListener('keydown', function(e){
+      if (e.key === 'ArrowRight') { e.preventDefault(); go(cur + 1); }
+      if (e.key === 'ArrowLeft') { e.preventDefault(); go(cur - 1); }
+    });
+    render();
+  });
+
+  document.querySelectorAll('.tabs').forEach(function(box){
+    var list = box.querySelector('[role=tablist]');
+    var tabs = list ? list.querySelectorAll('[role=tab]') : [];
+    function select(t){
+      tabs.forEach(function(x){
+        var on = x === t;
+        x.setAttribute('aria-selected', on ? 'true' : 'false');
+        x.setAttribute('tabindex', on ? '0' : '-1');
+        var p = document.getElementById(x.getAttribute('aria-controls'));
+        if (p) { if (on) p.removeAttribute('hidden'); else p.setAttribute('hidden', ''); }
+      });
+    }
+    tabs.forEach(function(t, i){
+      t.addEventListener('click', function(){ select(t); });
+      t.addEventListener('keydown', function(e){
+        var j = null;
+        if (e.key === 'ArrowRight') j = (i + 1) % tabs.length;
+        if (e.key === 'ArrowLeft') j = (i - 1 + tabs.length) % tabs.length;
+        if (j !== null) { e.preventDefault(); tabs[j].focus(); select(tabs[j]); }
+      });
+    });
+  });
+
+  document.querySelectorAll('button.copy').forEach(function(b){
+    b.addEventListener('click', function(){
+      var pre = document.getElementById(b.getAttribute('data-copy'));
+      if (!pre) return;
+      var text = pre.innerText;
+      function selectIt(){
+        var r = document.createRange(); r.selectNodeContents(pre);
+        var s = window.getSelection(); s.removeAllRanges(); s.addRange(r);
+        b.textContent = 'Selected — press Ctrl+C';
+      }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(function(){ b.textContent = 'Copied'; }, selectIt);
+      } else { selectIt(); }
+      setTimeout(function(){ b.textContent = 'Copy'; }, 2000);
+    });
+  });
+
+  document.querySelectorAll('ul.checklist').forEach(function(list){
+    var key = 'mcp-guide-' + list.getAttribute('data-key');
+    var boxes = list.querySelectorAll('input[type=checkbox]');
+    var state = (store(key) || '').split('');
+    var counter = document.querySelector('.dod-count');
+    function count(){ var c = 0; boxes.forEach(function(x){ if (x.checked) c++; }); if (counter) counter.textContent = String(c); }
+    boxes.forEach(function(x, i){
+      x.checked = state[i] === '1';
+      x.addEventListener('change', function(){ var s = ''; boxes.forEach(function(y){ s += y.checked ? '1' : '0'; }); store(key, s); count(); });
+    });
+    count();
+  });
+
+  var mainLinks = {}, subLinks = {}, items = {};
+  document.querySelectorAll('nav.toc > ol > li').forEach(function(li){
+    var a = li.querySelector('a');
+    if (!a) return;
+    var id = a.getAttribute('href').slice(1);
+    mainLinks[id] = a; items[id] = li;
+    li.querySelectorAll('ol.sub a').forEach(function(s){ subLinks[s.getAttribute('href').slice(1)] = s; });
+  });
+  function setActive(map, id){ Object.keys(map).forEach(function(k){ map[k].classList.toggle('active', k === id); }); }
+  if ('IntersectionObserver' in window) {
+    var io = new IntersectionObserver(function(entries){
+      entries.forEach(function(en){
+        if (!en.isIntersecting) return;
+        var id = en.target.id;
+        if (mainLinks[id]) {
+          setActive(mainLinks, id);
+          Object.keys(items).forEach(function(k){ items[k].classList.toggle('open', k === id); });
+        } else if (subLinks[id]) {
+          setActive(subLinks, id);
+        }
+      });
+    }, { rootMargin: '-12% 0px -72% 0px' });
+    document.querySelectorAll('section.sec, section.sec h3[id]').forEach(function(el){ io.observe(el); });
+  }
+})();
+</script>
+<script>
+(function(){
+  var SVGNS = 'http://www.w3.org/2000/svg';
+  var mq = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+  function reduced(){ return !!(mq && mq.matches); }
+  function list(s){ return s ? s.split(',').filter(function(x){ return x.length > 0; }) : []; }
+  function arr(nl){ return Array.prototype.slice.call(nl); }
+  function parsePts(path){
+    var nums = (path.getAttribute('d') || '').match(/-?\d*\.?\d+/g) || [];
+    var p = [];
+    for (var i = 0; i + 1 < nums.length; i += 2) p.push([parseFloat(nums[i]), parseFloat(nums[i + 1])]);
+    return p;
+  }
+  function measure(p){
+    var segs = [], total = 0;
+    for (var i = 1; i < p.length; i++) {
+      var dx = p[i][0] - p[i - 1][0], dy = p[i][1] - p[i - 1][1], l = Math.sqrt(dx * dx + dy * dy);
+      segs.push(l); total += l;
+    }
+    return { p: p, segs: segs, total: total };
+  }
+  function pointAt(m, s){
+    if (m.p.length < 2 || m.total === 0) return m.p[m.p.length - 1] || [0, 0];
+    for (var i = 0; i < m.segs.length; i++) {
+      if (s <= m.segs[i] || i === m.segs.length - 1) {
+        var t = m.segs[i] ? Math.max(0, Math.min(1, s / m.segs[i])) : 1;
+        return [m.p[i][0] + (m.p[i + 1][0] - m.p[i][0]) * t, m.p[i][1] + (m.p[i + 1][1] - m.p[i][1]) * t];
+      }
+      s -= m.segs[i];
+    }
+    return m.p[m.p.length - 1];
+  }
+  function ease(t){ return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2; }
+  function el(name, attrs){
+    var e = document.createElementNS(SVGNS, name);
+    Object.keys(attrs || {}).forEach(function(k){ e.setAttribute(k, attrs[k]); });
+    return e;
+  }
+  function cls(e, name, on){ if (e) e.classList.toggle(name, !!on); }
+
+  arr(document.querySelectorAll('figure.flow')).forEach(function(fig){
+    var svg = fig.querySelector('svg.dg');
+    if (!svg) return;
+    var did = svg.id;
+    var vbw = (svg.viewBox && svg.viewBox.baseVal && svg.viewBox.baseVal.width) || 1200;
+    var tabs = arr(fig.querySelectorAll('.fl-tab'));
+    var panels = arr(fig.querySelectorAll('.fl-jp'));
+    var playBtn = fig.querySelector('.fl-play'), prevBtn = fig.querySelector('.fl-prev'), nextBtn = fig.querySelector('.fl-next');
+    var resetBtn = fig.querySelector('.fl-reset'), fullBtn = fig.querySelector('.fl-full');
+    var pos = fig.querySelector('.fl-pos'), live = fig.querySelector('.fl-live'), speedSel = fig.querySelector('.fl-speed');
+    var allArrows = arr(svg.querySelectorAll('g.arr'));
+    var allNodes = arr(svg.querySelectorAll('g.node, g.chp, g.zone[id]'));
+    function key(e, kind){ var pre = did + '-' + kind + '-'; return e.id && e.id.indexOf(pre) === 0 ? e.id.slice(pre.length) : null; }
+    var arrowByKey = {}, nodeByKey = {}, meas = {};
+    allArrows.forEach(function(a){ var k = key(a, 'a'); if (k) arrowByKey[k] = a; });
+    allNodes.forEach(function(n){ var k = key(n, 'n'); if (k) nodeByKey[k] = n; });
+    function measured(k, rev){
+      var id = k + (rev ? '~' : '');
+      if (!meas[id]) {
+        var path = document.getElementById(did + '-p-' + k);
+        if (!path) return null;
+        var p = parsePts(path);
+        if (rev) p = p.slice().reverse();
+        meas[id] = measure(p);
+      }
+      return meas[id];
+    }
+    var J = panels.map(function(panel){
+      var steps = arr(panel.querySelectorAll('li.fl-s')).map(function(li){
+        return { li: li, legs: list(li.getAttribute('data-a')), nodes: list(li.getAttribute('data-n')),
+                 kind: li.getAttribute('data-k') || 'ok', label: li.getAttribute('data-p') || '',
+                 title: (li.querySelector('.fl-st') || li).textContent };
+      });
+      var arrows = {}, nodes = {};
+      steps.forEach(function(s){
+        s.legs.forEach(function(l){ arrows[l.replace(/^~/, '')] = true; });
+        s.nodes.forEach(function(n){ nodes[n] = true; });
+      });
+      return { panel: panel, steps: steps, arrows: arrows, nodes: nodes, build: panel.getAttribute('data-mode') === 'build',
+               name: panel.getAttribute('data-name') || '' };
+    });
+    if (!J.length) return;
+
+    var layer = el('g', { 'class': 'fl-layer' });
+    var pkt = el('g', { 'class': 'pkt off' });
+    var halo = el('circle', { r: '13', 'class': 'pk-h' });
+    var dot = el('circle', { r: '6.5', 'class': 'pk-d' });
+    var tag = el('g', { 'class': 'pk-t' });
+    var tagRect = el('rect', { rx: '3', height: '17' });
+    var tagText = el('text', { 'text-anchor': 'middle' });
+    tag.appendChild(tagRect); tag.appendChild(tagText);
+    pkt.appendChild(halo); pkt.appendChild(dot); pkt.appendChild(tag);
+    layer.appendChild(pkt);
+    svg.appendChild(layer);
+    var tagW = 0;
+    function setLabel(t){
+      tagText.textContent = t;
+      tagW = t ? t.length * 6.3 + 14 : 0;
+      tag.style.display = t ? '' : 'none';
+      tagRect.setAttribute('width', String(tagW));
+    }
+    function move(xy){
+      pkt.setAttribute('transform', 'translate(' + xy[0].toFixed(1) + ' ' + xy[1].toFixed(1) + ')');
+      if (tagW) {
+        var off = -tagW / 2;
+        if (xy[0] + off < 4) off = 4 - xy[0];
+        if (xy[0] + off + tagW > vbw - 4) off = vbw - 4 - tagW - xy[0];
+        var ty = xy[1] < 40 ? 14 : -31;
+        tagRect.setAttribute('x', off.toFixed(1)); tagRect.setAttribute('y', String(ty));
+        tagText.setAttribute('x', (off + tagW / 2).toFixed(1)); tagText.setAttribute('y', String(ty + 12.5));
+      }
+    }
+    function nodeCenter(k){
+      var n = nodeByKey[k];
+      if (!n || !n.getBBox) return null;
+      try { var b = n.getBBox(); return [b.x + b.width / 2, b.y + b.height / 2]; } catch (e) { return null; }
+    }
+
+    var st = { j: 0, k: -1, playing: false, gen: 0, timer: null, speed: 1, seen: false, auto: false };
+    function stopTimers(){ st.gen++; if (st.timer) { clearTimeout(st.timer); st.timer = null; } }
+    function setPlay(){
+      var atEnd = st.k >= J[st.j].steps.length - 1 && st.k >= 0;
+      playBtn.textContent = st.playing ? 'Pause' : (atEnd ? 'Replay' : 'Play');
+      playBtn.setAttribute('aria-pressed', st.playing ? 'true' : 'false');
+    }
+    function clearDiagram(){
+      allArrows.forEach(function(a){ ['lit', 'done', 'dim', 'err', 'warn'].forEach(function(c){ a.classList.remove(c); }); });
+      allNodes.forEach(function(n){ ['hot', 'dim', 'future', 'err', 'warn'].forEach(function(c){ n.classList.remove(c); }); });
+    }
+    function paint(){
+      var jr = J[st.j], k = st.k;
+      clearDiagram();
+      fig.classList.add('fl-on');
+      allArrows.forEach(function(a){ var kk = key(a, 'a'); if (!kk || !jr.arrows[kk]) a.classList.add('dim'); });
+      allNodes.forEach(function(n){ var kk = key(n, 'n'); if ((!kk || !jr.nodes[kk]) && !n.classList.contains('zone')) n.classList.add('dim'); });
+      if (jr.build) {
+        var seen = {};
+        jr.steps.forEach(function(s, i){ if (i <= k) s.nodes.forEach(function(n){ seen[n] = true; }); });
+        Object.keys(jr.nodes).forEach(function(n){ if (!seen[n]) cls(nodeByKey[n], 'future', true); });
+      }
+      jr.steps.forEach(function(s, i){
+        if (i < k) s.legs.forEach(function(l){ cls(arrowByKey[l.replace(/^~/, '')], 'done', true); });
+      });
+      var cur = jr.steps[k];
+      cur.legs.forEach(function(l){
+        var a = arrowByKey[l.replace(/^~/, '')];
+        if (a) { a.classList.remove('done'); a.classList.add('lit'); cls(a, 'err', cur.kind === 'err'); cls(a, 'warn', cur.kind === 'warn'); }
+      });
+      cur.nodes.forEach(function(n){
+        var e = nodeByKey[n];
+        if (e) { e.classList.remove('future'); e.classList.add('hot'); cls(e, 'err', cur.kind === 'err'); cls(e, 'warn', cur.kind === 'warn'); }
+      });
+      jr.steps.forEach(function(s, i){
+        cls(s.li, 'cur', i === k); cls(s.li, 'past', i < k);
+        var b = s.li.querySelector('.fl-sb');
+        if (b) { if (i === k) b.setAttribute('aria-current', 'step'); else b.removeAttribute('aria-current'); }
+      });
+      pos.textContent = 'Step ' + (k + 1) + ' of ' + jr.steps.length;
+      live.textContent = jr.name + '. Step ' + (k + 1) + ' of ' + jr.steps.length + ': ' + cur.title;
+      prevBtn.disabled = k <= 0;
+      nextBtn.disabled = k >= jr.steps.length - 1;
+      setPlay();
+    }
+    function schedule(gen, ms){
+      if (!st.playing || gen !== st.gen) return;
+      st.timer = setTimeout(function(){
+        if (gen !== st.gen || !st.playing) return;
+        if (st.k < J[st.j].steps.length - 1) go(st.k + 1, true);
+        else { st.playing = false; setPlay(); }
+      }, ms / st.speed);
+    }
+    function go(k, animate){
+      var jr = J[st.j];
+      stopTimers();
+      var gen = st.gen;
+      st.k = Math.max(0, Math.min(jr.steps.length - 1, k));
+      paint();
+      var s = jr.steps[st.k];
+      var last = s.legs.length ? s.legs[s.legs.length - 1] : null;
+      pkt.setAttribute('class', 'pkt ' + s.kind + (last && last.charAt(0) === '~' ? ' res' : ''));
+      setLabel(s.label);
+      if (!s.legs.length) {
+        var c = s.nodes.length ? nodeCenter(s.nodes[0]) : null;
+        if (c && s.label) { pkt.classList.add('pulse'); move(c); } else { pkt.classList.add('off'); }
+        return schedule(gen, 2600);
+      }
+      if (!animate || reduced()) {
+        var m0 = measured(last.replace(/^~/, ''), last.charAt(0) === '~');
+        if (m0) move(m0.p[m0.p.length - 1]); else pkt.classList.add('off');
+        return schedule(gen, 3000);
+      }
+      runLeg(s.legs, 0, gen);
+    }
+    function runLeg(legs, i, gen){
+      if (gen !== st.gen) return;
+      if (i >= legs.length) return schedule(gen, 2300);
+      var rev = legs[i].charAt(0) === '~';
+      var m = measured(legs[i].replace(/^~/, ''), rev);
+      if (!m) return runLeg(legs, i + 1, gen);
+      pkt.classList.toggle('res', rev);
+      var dur = Math.min(1900, Math.max(700, m.total * 3.4)) / st.speed;
+      var t0 = null;
+      function frame(ts){
+        if (gen !== st.gen) return;
+        if (t0 === null) t0 = ts;
+        var t = Math.min(1, (ts - t0) / dur);
+        move(pointAt(m, m.total * ease(t)));
+        if (t < 1) window.requestAnimationFrame(frame); else runLeg(legs, i + 1, gen);
+      }
+      move(m.p[0]);
+      window.requestAnimationFrame(frame);
+    }
+    function overview(){
+      stopTimers();
+      st.playing = false; st.k = -1;
+      clearDiagram();
+      fig.classList.remove('fl-on');
+      pkt.setAttribute('class', 'pkt off');
+      J[st.j].steps.forEach(function(s){ s.li.classList.remove('cur', 'past'); });
+      pos.textContent = 'Overview';
+      prevBtn.disabled = true; nextBtn.disabled = false;
+      setPlay();
+    }
+    function selectJourney(j, play){
+      st.j = j;
+      tabs.forEach(function(t, i){ t.setAttribute('aria-pressed', i === j ? 'true' : 'false'); });
+      panels.forEach(function(p, i){ if (i === j) p.removeAttribute('hidden'); else p.setAttribute('hidden', ''); });
+      st.playing = !!play && !reduced();
+      go(0, st.playing);
+    }
+    tabs.forEach(function(t, i){ t.addEventListener('click', function(){ st.seen = true; selectJourney(i, true); }); });
+    playBtn.addEventListener('click', function(){
+      st.seen = true;
+      if (st.playing) { st.playing = false; if (st.timer) { clearTimeout(st.timer); st.timer = null; } setPlay(); return; }
+      st.playing = true;
+      var n = J[st.j].steps.length;
+      if (st.k < 0 || st.k >= n - 1) go(0, true); else go(st.k + 1, true);
+    });
+    prevBtn.addEventListener('click', function(){ st.seen = true; st.playing = false; go(st.k - 1, true); });
+    nextBtn.addEventListener('click', function(){ st.seen = true; st.playing = false; go(st.k + 1, true); });
+    resetBtn.addEventListener('click', function(){ st.seen = true; overview(); });
+    speedSel.addEventListener('change', function(){ st.speed = parseFloat(speedSel.value) || 1; });
+    J.forEach(function(jr){
+      jr.steps.forEach(function(s, i){
+        var b = s.li.querySelector('.fl-sb');
+        if (b) b.addEventListener('click', function(){ st.seen = true; st.playing = false; go(i, true); });
+      });
+    });
+    fig.addEventListener('keydown', function(e){
+      var tag = (e.target && e.target.tagName) || '';
+      if (tag === 'SELECT') return;
+      if (e.key === 'ArrowRight') { e.preventDefault(); st.playing = false; go(st.k + 1, true); }
+      else if (e.key === 'ArrowLeft') { e.preventDefault(); st.playing = false; go(st.k - 1, true); }
+    });
+    if (fullBtn) {
+      if (!fig.requestFullscreen) { fullBtn.hidden = true; }
+      else {
+        fullBtn.addEventListener('click', function(){
+          if (document.fullscreenElement === fig) document.exitFullscreen(); else fig.requestFullscreen();
+        });
+        document.addEventListener('fullscreenchange', function(){
+          var on = document.fullscreenElement === fig;
+          fullBtn.textContent = on ? 'Exit presentation' : 'Present';
+          fullBtn.setAttribute('aria-label', on ? 'Exit full screen' : 'Present this figure full screen');
+        });
+      }
+    }
+    var defsBox = fig.querySelector('.fl-defs'), infoBox = fig.querySelector('.fl-info');
+    if (defsBox && infoBox) {
+      var infoT = infoBox.querySelector('.fl-info-t'), infoB = infoBox.querySelector('.fl-info-b');
+      var defs = {}, selected = null;
+      svg.setAttribute('role', 'group');  // components become interactive, so the drawing is no longer a single image
+      arr(defsBox.querySelectorAll('.fd')).forEach(function(dv){ defs[dv.getAttribute('data-node')] = dv; });
+      function showInfo(k){
+        var dv = defs[k];
+        if (!dv) return;
+        if (selected) selected.classList.remove('sel');
+        selected = nodeByKey[k] || null;
+        if (selected) selected.classList.add('sel');
+        infoT.textContent = (dv.querySelector('.fd-t') || dv).textContent;
+        while (infoB.firstChild) infoB.removeChild(infoB.firstChild);
+        var body = dv.querySelector('.fd-b');
+        if (body) { var c = body.cloneNode(true); while (c.firstChild) infoB.appendChild(c.firstChild); }
+        infoBox.classList.add('on');
+      }
+      Object.keys(defs).forEach(function(k){
+        var n = nodeByKey[k];
+        if (!n) return;
+        n.classList.add('xp');
+        n.setAttribute('tabindex', '0');
+        n.setAttribute('role', 'button');
+        n.setAttribute('aria-label', 'About ' + (defs[k].querySelector('.fd-t') || defs[k]).textContent);
+        n.addEventListener('click', function(e){ e.stopPropagation(); showInfo(k); });
+        n.addEventListener('keydown', function(e){
+          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); showInfo(k); }
+        });
+      });
+    }
+    overview();
+    if ('IntersectionObserver' in window) {
+      var io = new IntersectionObserver(function(entries){
+        entries.forEach(function(en){
+          if (en.isIntersecting && en.intersectionRatio >= 0.35) {
+            if (!st.seen) { st.seen = true; st.auto = true; if (!reduced()) { st.playing = true; go(0, true); } else { go(0, false); } }
+            else if (st.auto && st.paused) { st.paused = false; st.playing = true; schedule(st.gen, 400); }
+          } else if (!en.isIntersecting && st.playing) {
+            st.playing = false; st.paused = true; if (st.timer) { clearTimeout(st.timer); st.timer = null; } setPlay();
+          }
+        });
+      }, { threshold: [0, 0.35] });
+      io.observe(fig);
+    }
+  });
+})();
+</script>
+<script>
+(function(){
+  var KEY = 'mcp-workshop-checkpoints-v1';
+  var state = {};
+  try { state = JSON.parse(window.localStorage.getItem(KEY) || '{}') || {}; } catch (e) { state = {}; }
+  var boxes = Array.prototype.slice.call(document.querySelectorAll('input[data-cp]'));
+  var done = document.getElementById('cp-done'), total = document.getElementById('cp-total');
+  function save(){ try { window.localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {} }
+  function count(){
+    var c = 0;
+    boxes.forEach(function(b){ if (b.checked) c++; });
+    if (done) done.textContent = String(c);
+    if (total) total.textContent = String(boxes.length);
+    document.querySelectorAll('.rm[data-lab]').forEach(function(card){
+      var lab = card.getAttribute('data-lab');
+      var mine = boxes.filter(function(b){ return b.getAttribute('data-cp').indexOf(lab + '-') === 0; });
+      var all = mine.length > 0 && mine.every(function(b){ return b.checked; });
+      card.classList.toggle('done', all);
+    });
+  }
+  boxes.forEach(function(b){
+    b.checked = !!state[b.getAttribute('data-cp')];
+    b.addEventListener('change', function(){ state[b.getAttribute('data-cp')] = b.checked; save(); count(); });
+  });
+  var reset = document.getElementById('cp-reset');
+  if (reset) reset.addEventListener('click', function(){ state = {}; boxes.forEach(function(b){ b.checked = false; }); save(); count(); });
+  count();
+  window.addEventListener('beforeprint', function(){ document.querySelectorAll('details.kc').forEach(function(d){ d.setAttribute('open', ''); }); });
+})();
+</script>
+</body>
+</html>{% endraw %}
