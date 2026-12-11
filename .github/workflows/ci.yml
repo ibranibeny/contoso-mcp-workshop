@@ -1,23 +1,45 @@
 name: CI
-
 on:
+  push:
   pull_request:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write  # TEMPORARY while the workshop is validated: the evidence step pushes logs to a ci-evidence-* branch
 
 jobs:
-  build-and-test:
-    runs-on: ubuntu-latest
+  test:
+    name: Lint, tests, HTTP smoke, VM script, container images
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: ci-only-postgres-password  # throwaway test database
+          POSTGRES_DB: salesdb
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      PGHOST: localhost
+      PGUSER: postgres
+      PGPASSWORD: ci-only-postgres-password
+      PG_READER_PASSWORD: ci-only-reader-password
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
-      - name: Install dependencies
-        run: if [ -f package-lock.json ]; then npm ci; else npm install --no-audit --no-fund; fi
-      - name: Test
-        run: npm test
-      - name: Build
-        run: npm run build
+          node-version: "24"
+      - name: Install uv
+        run: pipx install uv
+      - name: Run every check
+        run: bash scripts/ci.sh
+      - name: Publish evidence (upstream repository only)
+        if: always() && github.repository == 'ibranibeny/contoso-mcp-workshop' && github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/publish-evidence.sh

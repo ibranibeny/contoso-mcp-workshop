@@ -1,0 +1,45 @@
+# Prepares the environment of the Copilot cloud agent (GitHub Actions sessions), so it can run every test.
+name: "Copilot Setup Steps"
+on:
+  workflow_dispatch:
+  push:
+    paths: [.github/workflows/copilot-setup-steps.yml]
+  pull_request:
+    paths: [.github/workflows/copilot-setup-steps.yml]
+
+jobs:
+  copilot-setup-steps:  # the job MUST have this name
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: ci-only-postgres-password  # throwaway test database
+          POSTGRES_DB: salesdb
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Install uv
+        run: pipx install uv
+      - name: Load the sample database
+        env:
+          PGHOST: localhost
+          PGUSER: postgres
+          PGPASSWORD: ci-only-postgres-password
+          PG_READER_PASSWORD: ci-only-reader-password
+        run: |
+          psql -d salesdb -v ON_ERROR_STOP=1 -q -f db/001_sales_schema.sql
+          psql -d salesdb -v ON_ERROR_STOP=1 -q -f db/002_mcp_reader.sql
+      - name: Install the Python dependencies
+        run: |
+          uv sync --project servers/llm-gateway-mcp
+          uv sync --project servers/sales-db-mcp

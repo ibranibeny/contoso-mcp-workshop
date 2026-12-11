@@ -1,38 +1,47 @@
-# Contoso company profile (workshop starter)
+# Contoso MCP workshop: build MCP servers with GitHub Copilot for Microsoft Copilot Studio
 
-Starter code for the **GitHub Agent-Native Engineering System** workshop.
-It is the public company profile website of **Contoso Technology Solutions**, a fictional IT solution provider (managed IT services, cloud and infrastructure, cybersecurity, data and AI). The site is built with Node.js and EJS templates, tested with `node:test`, and deployed to **GitHub Pages** by GitHub Actions.
+Companion repository for the Level 400 hands-on workshop. You build two MCP (Model Context Protocol) servers with
+GitHub Copilot, deploy them to Azure Container Apps and connect them to a Microsoft Copilot Studio agent.
+All names are fictitious (Contoso).
 
-> **Training material.** This starter deliberately ships with **one outdated dependency** and **one insecure legacy widget**, so the security chapters of the workshop (code scanning, Copilot Autofix, Dependabot) have something real to find and fix. Do not reuse this code in production.
+| Server | Scenario | Tools |
+|---|---|---|
+| `servers/llm-gateway-mcp` | A: Copilot Studio -> MCP (API key) -> Azure AI Gateway -> Foundry model router (GPT-6, Grok) or a separate Qwen deployment | `ask_model`, `list_profiles` |
+| `servers/sales-db-mcp` | B: Copilot Studio -> MCP (API key) -> PostgreSQL on an Azure VM, text-to-SQL inside the server | `ask_sales_data`, `list_datasets` |
 
-## Quick start
+## Branches
+- `main`: the workshop starter. The harness kit, contracts, tests, database scripts and most of Scenario B are ready.
+  In the labs you build `servers/llm-gateway-mcp/src/llm_gateway_mcp/server.py` (Lab 3) and
+  `servers/sales-db-mcp/src/sales_db_mcp/sqlguard.py` (Lab 6) with GitHub Copilot. Their tests are skipped until the
+  files exist.
+- `solution`: the reference implementation. CI runs every check on it.
 
-1. **Use this template → Create a new repository** (public), for example `contoso-company-profile`.
-2. In the new repository: **Settings → Pages → Build and deployment → Source: GitHub Actions**, then run the **Deploy to GitHub Pages** workflow.
-3. **Code → Codespaces → Create codespace on main**, then in the terminal:
+## Layout
+```
+.github/                     harness kit: copilot-instructions.md, instructions/, agents/mcp-builder.agent.md,
+                             skills/copilot-studio-mcp-contract/, prompts/, workflows/ (CI, Copilot setup steps)
+.mcp.json                    MCP servers for VS Code and Copilot CLI (Microsoft Learn MCP Server)
+.devcontainer/               Python 3.12, Node 24, Azure CLI, GitHub CLI, uv
+docs/                        scenario-a-contract.md, scenario-b-contract.md, lab7-issue.md
+servers/llm-gateway-mcp/     Scenario A server, tests, Dockerfile
+servers/sales-db-mcp/        Scenario B server, SQL guard, catalog, tests, Dockerfile
+db/                          001_sales_schema.sql, 002_mcp_reader.sql, vm-setup.sh (generated), build-vm-setup.py
+tests/smoke/                 fake Azure AI Gateway + HTTP smoke test (both MCP protocol eras, MCP Inspector CLI)
+tests/vm/                    runs db/vm-setup.sh in a clean Ubuntu 24.04 container
+tests/eval/                  golden questions and the evaluation script for ask_sales_data
+infra/variables.example.sh   workshop settings
+scripts/ci.sh                every check, the way CI runs it
+```
 
-   ```bash
-   npm test                         # builds the site and runs the checks
-   npm run build && npm run serve   # preview on port 8080
-   ```
+## Run the tests
+```bash
+cd servers/llm-gateway-mcp && uv sync && uv run pytest -q
+cd servers/sales-db-mcp && uv sync && uv run pytest -q   # database tests need PG_TESTS=1 and a loaded PostgreSQL
+```
+`scripts/ci.sh` runs everything CI runs (needs PostgreSQL, Docker, jq and Node 24).
 
-## Project layout
-
-| Path | What it is |
-| --- | --- |
-| `src/pages/*.ejs` | One template per page: home, solutions, about us, newsroom, contact |
-| `src/partials/` | Shared head, header, footer, page hero and icons |
-| `src/data/*.json` | All site content; each file becomes a template variable |
-| `src/assets/` | CSS, JavaScript, logo and photography |
-| `build.mjs` | Renders the pages into `dist/` |
-| `test/site.test.mjs` | Checks pages, headings, alt text and links |
-| `.github/workflows/ci.yml` | Tests every pull request |
-| `.github/workflows/deploy-pages.yml` | Deploys `dist/` to GitHub Pages on every push to `main` |
-| `.github/copilot-instructions.md` | Project rules that Copilot follows (and code review checks) |
-| `.devcontainer/` | Codespaces configuration (Node.js 22 + GitHub CLI) |
-
-Photography in `src/assets/img/` is AI-generated for this fictional company; all names, figures and clients are fictional.
-
-## Workshop guide
-
-Step-by-step guide with real screenshots: https://ibranibeny.github.io/gh-agentic-engineering-workshop/
+## Security notes
+- No secrets in this repository. CI uses throwaway values that start with `ci-only-` for a disposable database.
+- The MCP servers compare API keys in constant time and accept two keys for rotation. In Azure the keys live in Key
+  Vault and reach the container through a Container Apps secret reference.
+- `mcp_reader` can read curated views only. The SQL guard and read-only transactions are defense in depth.
