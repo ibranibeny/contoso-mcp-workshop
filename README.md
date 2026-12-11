@@ -29,7 +29,7 @@ db/                          001_sales_schema.sql, 002_mcp_reader.sql, vm-setup.
 tests/smoke/                 fake Azure AI Gateway + HTTP smoke test (both MCP protocol eras, MCP Inspector CLI)
 tests/vm/                    runs db/vm-setup.sh in a clean Ubuntu 24.04 container
 tests/eval/                  golden questions and the evaluation script for ask_sales_data
-infra/variables.example.sh   workshop settings
+infra/variables.example.sh   workshop settings; infra/restore-state.sh recomputes derived values
 scripts/ci.sh                every check, the way CI runs it
 ```
 

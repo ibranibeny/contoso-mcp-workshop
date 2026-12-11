@@ -1,4 +1,5 @@
-# Workshop settings (no secrets). Copy to infra/variables.sh, edit the values, then run:  source infra/variables.sh
+# Workshop settings (no secrets). Copy to infra/variables.sh (git-ignored), edit the values, then run:
+#   source infra/variables.sh
 export PREFIX="<your-alias>"            # 3-8 lowercase letters or digits, unique in the workshop, e.g. beny01
 export LOCATION="southeastasia"
 export RG="rg-mcp-$PREFIX"
