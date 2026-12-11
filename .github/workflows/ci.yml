@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write  # TEMPORARY while the workshop is validated: the evidence step pushes logs to a ci-evidence-* branch
+  contents: read
 
 jobs:
   test:
@@ -38,8 +38,3 @@ jobs:
         run: pipx install uv
       - name: Run every check
         run: bash scripts/ci.sh
-      - name: Publish evidence (upstream repository only)
-        if: always() && github.repository == 'ibranibeny/contoso-mcp-workshop' && github.event_name == 'push'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/publish-evidence.sh
