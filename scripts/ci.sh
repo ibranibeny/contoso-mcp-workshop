@@ -51,7 +51,7 @@ expected() {
   [ -f servers/sales-db-mcp/src/sales_db_mcp/sqlguard.py ] || { echo "SKIP: starter branch"; return 0; }
   cd "$ROOT/servers/sales-db-mcp" && \
     PG_CONNINFO="host=localhost port=5432 dbname=salesdb user=mcp_reader sslmode=disable" PG_PASSWORD="$PG_READER_PASSWORD" \
-    uv run python ../../tests/eval/compute_expected.py > "$ROOT/out/golden-expected.json" && cat "$ROOT/out/golden-expected.json"
+    uv run python ../../tests/eval/compute_expected.py --check > "$ROOT/out/golden-expected.json" && tail -n 1 "$ROOT/out/golden-expected.json"
 }
 images() {
   local tag
